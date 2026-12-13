@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Registrar medicación — Kardex</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <div>
+      <h1>💊 Registrar medicación</h1>
+      <div class="sub" id="pac"></div>
+    </div>
+    <nav class="tabs"><a href="index.html" class="on">Formulario</a><a href="dashboard.html">Dashboard</a></nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="banner"></div>
+
+  <div class="card">
+    <div class="row">
+      <div><label class="f" for="cuidador">Cuidador(a)</label><input id="cuidador" placeholder="Tu nombre o iniciales" autocomplete="name"></div>
+      <div><label class="f" for="fecha">Fecha</label><input id="fecha" type="date"></div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>¿Qué horario estás registrando?</h2>
+    <div class="slots" id="slots"></div>
+  </div>
+
+  <div class="card">
+    <h2 id="tituloSlot"></h2>
+    <div id="meds"></div>
+    <button class="btn wide" id="guardar" disabled>Guardar</button>
+  </div>
+
+  <details class="card" id="bitacoraBox">
+    <summary style="font-weight:700;cursor:pointer">📝 Bitácora y signos vitales (opcional)</summary>
+    <div style="margin-top:12px">
+      <div class="row">
+        <div><label class="f" for="b_hora">Hora</label><input id="b_hora" type="time"></div>
+        <div><label class="f" for="b_pa">Presión arterial</label><input id="b_pa" placeholder="Ej. 130/80" inputmode="numeric"></div>
+        <div><label class="f" for="b_glu">Glucosa (mg/dL)</label><input id="b_glu" type="number" inputmode="numeric" placeholder="Ej. 140"></div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <div><label class="f" for="b_dolor">Dolor (0 = nada, 10 = máximo)</label>
+          <select id="b_dolor"><option value="">—</option>
+            <option>0</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></div>
+        <div><label class="f" for="b_apetito">Apetito</label>
+          <select id="b_apetito"><option value="">—</option><option>Bueno</option><option>Regular</option><option>Malo</option></select></div>
+      </div>
+      <div style="margin-top:10px"><label class="f" for="b_obs">Observaciones / incidencias</label><textarea id="b_obs" placeholder="Tolerancia, ánimo, deposiciones, cualquier novedad..."></textarea></div>
+      <button class="btn wide" id="guardarBit" style="margin-top:10px">Guardar bitácora</button>
+    </div>
+  </details>
+
+  <p class="muted small" id="cuidados"></p>
+</main>
+<div class="toast" id="toast"></div>
+
+<script src="config.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+let estados = {};        // registros existentes
+let sel = {};            // selección actual {medId:{estado,horaReal,obs}}
+let slot = null;
+
+$("#pac").textContent = `${PACIENTE.nombre} · H.C. ${PACIENTE.hc} · ${PACIENTE.lugar}`;
+$("#cuidados").textContent = "Cuidados: " + PACIENTE.cuidados;
+$("#fecha").value = hoyISO();
+$("#cuidador").value = lsGet("cuidador", "");
+$("#cuidador").addEventListener("change", e => lsSet("cuidador", e.target.value.trim()));
+$("#fecha").addEventListener("change", () => { sel = {}; elegirSlot(); render(); });
+if (!API_URL) $("#banner").innerHTML = `<div class="banner demo">Modo demo: los datos se guardan solo en este navegador. Pega la URL de tu Apps Script en <b>config.js</b> para guardar en Google Sheets.</div>`;
+
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); setTimeout(() => t.classList.remove("show"), 2600); }
+
+function estadoDe(fecha, h, medId) { return estados[fecha + "|" + h + "|" + medId]; }
+
+function resumenSlot(fecha, h) {
+  const meds = medsEnHorario(h);
+  const hechos = meds.filter(m => estadoDe(fecha, h, m.id)).length;
+  const pasado = fecha < hoyISO() || (fecha === hoyISO() && aMin(horaAhora()) > aMin(h) + TOLERANCIA_MIN);
+  if (hechos === meds.length) return "ok";
+  if (pasado) return "late";
+  return hechos ? "part" : "";
+}
+
+function elegirSlot() {
+  const f = $("#fecha").value, ahora = aMin(horaAhora());
+  if (f !== hoyISO()) { slot = slot || HORARIOS[0].h; return; }
+  // el último horario ya llegado (o por llegar en 30 min) con pendientes; si no hay, el próximo
+  const pend = HORARIOS.filter(x => aMin(x.h) <= ahora + 30 && resumenSlot(f, x.h) !== "ok");
+  slot = pend.length ? pend[pend.length - 1].h : (HORARIOS.find(x => aMin(x.h) > ahora) || HORARIOS[HORARIOS.length - 1]).h;
+}
+
+function render() {
+  const f = $("#fecha").value;
+  $("#slots").innerHTML = HORARIOS.map(x => {
+    const r = resumenSlot(f, x.h);
+    return `<button class="slot ${x.h === slot ? "on" : ""}" data-h="${x.h}">${x.label.split(" · ")[0]}<span class="dot ${r}"></span></button>`;
+  }).join("");
+  document.querySelectorAll(".slot").forEach(b => b.onclick = () => { slot = b.dataset.h; sel = {}; render(); });
+
+  const info = HORARIOS.find(x => x.h === slot);
+  $("#tituloSlot").textContent = `${info.label} — ${fechaBonita(f)}`;
+
+  $("#meds").innerHTML = medsEnHorario(slot).map(m => {
+    const prev = estadoDe(f, slot, m.id);
+    const s = sel[m.id];
+    const est = s ? s.estado : (prev && prev.estado);
+    const cls = est === "Dada" ? "done" : est === "No dada" ? "miss" : est === "No necesaria" ? "na" : "";
+    const tag = prev ? `<span class="tag ${prev.estado === "Dada" ? "ok" : prev.estado === "No dada" ? "bad" : "na"}">${prev.estado}${prev.horaReal ? " " + prev.horaReal : ""}${prev.cuidador ? " · " + prev.cuidador : ""}</span>` : (m.prn ? `<span class="tag prn">Si hay dolor</span>` : "");
+    const b = (e, c, txt) => `<button data-m="${m.id}" data-e="${e}" class="${s && s.estado === e ? "sel " + c : ""}">${txt}</button>`;
+    return `<div class="med ${cls}">
+      <div class="t"><div><div class="n">${m.nombre}</div><div class="d">${m.dosis} · ${m.via}${m.nota ? " · " + m.nota : ""}</div></div>${tag}</div>
+      <div class="choices">${b("Dada", "ok", "✔ Dada")}${b("No dada", "bad", "✖ No dada")}${b("No necesaria", "na", m.prn ? "Sin dolor" : "No aplica")}</div>
+      <div class="extra ${s ? "show" : ""}" id="x_${m.id}">
+        <input type="time" data-hr="${m.id}" value="${s ? s.horaReal : ""}" aria-label="Hora real">
+        <input data-obs="${m.id}" placeholder="${s && s.estado === "No dada" ? "¿Por qué? (vomitó, dormía, se negó...)" : "Observación (opcional)"}" value="${s ? s.obs : ""}">
+      </div>
+    </div>`;
+  }).join("");
+
+  document.querySelectorAll(".choices button").forEach(btn => btn.onclick = () => {
+    const id = btn.dataset.m, e = btn.dataset.e;
+    if (sel[id] && sel[id].estado === e) delete sel[id];
+    else sel[id] = { estado: e, horaReal: (sel[id] && sel[id].horaReal) || (e === "Dada" ? horaAhora() : ""), obs: (sel[id] && sel[id].obs) || "" };
+    render();
+  });
+  document.querySelectorAll("[data-hr]").forEach(i => i.oninput = () => { sel[i.dataset.hr].horaReal = i.value; });
+  document.querySelectorAll("[data-obs]").forEach(i => i.oninput = () => { sel[i.dataset.obs].obs = i.value; });
+
+  const n = Object.keys(sel).length;
+  $("#guardar").disabled = n === 0;
+  $("#guardar").textContent = n ? `Guardar ${n} registro${n > 1 ? "s" : ""}` : "Marca al menos un medicamento";
+}
+
+async function cargar() {
+  try {
+    const db = await apiLeer();
+    estados = mapaEstados(db.dosis || []);
+  } catch (e) {
+    $("#banner").innerHTML = `<div class="banner err">No se pudo leer la hoja: ${e.message}</div>`;
+  }
+}
+
+$("#guardar").onclick = async () => {
+  const cuidador = $("#cuidador").value.trim();
+  if (!cuidador) { toast("Escribe tu nombre arriba"); $("#cuidador").focus(); return; }
+  const f = $("#fecha").value;
+  const items = Object.entries(sel).map(([id, s]) => {
+    const m = MEDICAMENTOS.find(x => x.id === id);
+    return { fecha: f, horario: slot, medId: id, medicamento: m.nombre, dosis: m.dosis, estado: s.estado, horaReal: s.horaReal, cuidador, obs: s.obs };
+  });
+  const btn = $("#guardar"); btn.disabled = true; btn.textContent = "Guardando...";
+  try {
+    await apiGuardar({ tipo: "dosis", items });
+    items.forEach(i => estados[i.fecha + "|" + i.horario + "|" + i.medId] = i);
+    sel = {};
+    toast("✔ Guardado");
+    render();
+  } catch (e) { toast("Error: " + e.message); render(); }
+};
+
+$("#guardarBit").onclick = async () => {
+  const cuidador = $("#cuidador").value.trim();
+  if (!cuidador) { toast("Escribe tu nombre arriba"); $("#cuidador").focus(); return; }
+  const item = { fecha: $("#fecha").value, hora: $("#b_hora").value || horaAhora(), cuidador,
+    presion: $("#b_pa").value.trim(), glucosa: $("#b_glu").value, dolor: $("#b_dolor").value, apetito: $("#b_apetito").value, obs: $("#b_obs").value.trim() };
+  if (!item.presion && !item.glucosa && !item.dolor && !item.apetito && !item.obs) { toast("Completa al menos un campo"); return; }
+  const btn = $("#guardarBit"); btn.disabled = true;
+  try {
+    await apiGuardar({ tipo: "bitacora", item });
+    ["#b_hora", "#b_pa", "#b_glu", "#b_dolor", "#b_apetito", "#b_obs"].forEach(s => $(s).value = "");
+    toast("✔ Bitácora guardada");
+  } catch (e) { toast("Error: " + e.message); }
+  btn.disabled = false;
+};
+
+(async () => { render0(); await cargar(); elegirSlot(); render(); })();
+function render0() { slot = HORARIOS[0].h; render(); }
+</script>
+</body>
+</html>
