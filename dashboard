@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dashboard — Kardex de medicación</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <div>
+      <h1>📊 Dashboard de medicación</h1>
+      <div class="sub" id="pac"></div>
+    </div>
+    <nav class="tabs"><a href="index.html">Formulario</a><a href="dashboard.html" class="on">Dashboard</a></nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div id="banner"></div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+      <h2 style="margin:0">Semana de tratamiento</h2>
+      <span class="muted small" id="upd"></span>
+    </div>
+    <div class="week" id="week"></div>
+  </div>
+
+  <div class="kpis" id="kpis"></div>
+
+  <div class="card">
+    <h2 id="tituloDia"></h2>
+    <div class="grid-wrap"><table class="grid" id="grid"></table></div>
+    <div class="legend">
+      <span><i style="background:var(--ok-bg);border:1px solid var(--ok)"></i>Dada</span>
+      <span><i style="background:var(--bad)"></i>Atrasada (sin registrar)</span>
+      <span><i style="background:var(--bad-bg);border:1px solid var(--bad)"></i>No dada</span>
+      <span><i style="background:var(--warn-bg)"></i>Pendiente</span>
+      <span><i style="background:var(--na-bg)"></i>No necesaria / sin dolor</span>
+    </div>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <h2>Signos vitales y bitácora del día</h2>
+      <div id="bit"></div>
+    </div>
+    <div class="card">
+      <h2>Glucosa (todos los días)</h2>
+      <div id="glu"></div>
+    </div>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <h2>Unidades restantes de la receta</h2>
+      <table class="list" id="stock"></table>
+      <p class="muted small" style="margin:8px 0 0">Calculado como unidades recetadas − dosis marcadas como "Dada".</p>
+    </div>
+    <div class="card">
+      <h2>Últimos registros</h2>
+      <table class="list" id="ult"></table>
+    </div>
+  </div>
+
+  <div class="card small muted" id="info"></div>
+</main>
+
+<script src="config.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const DIAS = diasTratamiento();
+let db = { dosis: [], bitacora: [] }, estados = {};
+let dia = DIAS.includes(hoyISO()) ? hoyISO() : DIAS[0];
+
+$("#pac").textContent = `${PACIENTE.nombre} · H.C. ${PACIENTE.hc} · ${PACIENTE.lugar}`;
+$("#info").innerHTML = `<b>Médico:</b> ${esc(PACIENTE.medico)} · <b>Tel.:</b> ${esc(PACIENTE.telefono)}<br><b>Cuidados:</b> ${esc(PACIENTE.cuidados)}`;
+if (!API_URL) $("#banner").innerHTML = `<div class="banner demo">Modo demo: se muestran solo los datos guardados en este navegador. Configura <b>API_URL</b> en config.js para ver los datos de Google Sheets.</div>`;
+
+// Estado de una celda
+function celda(f, h, m) {
+  if (!m.horas.includes(h)) return { c: "off", t: "" };
+  const r = estados[f + "|" + h + "|" + m.id];
+  if (r) {
+    if (r.estado === "Dada") return { c: "ok", t: "✔ " + (r.horaReal || ""), r };
+    if (r.estado === "No dada") return { c: "bad", t: "✖ No", r };
+    return { c: "na", t: m.prn ? "Sin dolor" : "N/A", r };
+  }
+  const hoy = hoyISO();
+  const vencida = f < hoy || (f === hoy && aMin(horaAhora()) > aMin(h) + TOLERANCIA_MIN);
+  if (m.prn) return { c: "na", t: vencida ? "s/r" : "si dolor" };
+  return vencida ? { c: "late", t: "Falta" } : { c: "pend", t: "pend." };
+}
+
+function resumenDia(f) {
+  let dadas = 0, venc = 0, late = 0, nodadas = 0, total = 0;
+  HORARIOS.forEach(x => MEDICAMENTOS.forEach(m => {
+    const s = celda(f, x.h, m);
+    if (s.c === "off") return;
+    if (!m.prn) total++;
+    if (s.c === "ok") { dadas++; venc++; }
+    else if (s.c === "bad") { nodadas++; venc++; }
+    else if (s.c === "late") { late++; venc++; }
+  }));
+  return { dadas, venc, late, nodadas, total, pct: venc ? Math.round(dadas / venc * 100) : null };
+}
+
+function render() {
+  // semana
+  $("#week").innerHTML = DIAS.map((f, i) => {
+    const r = resumenDia(f);
+    const [, mm, dd] = f.split("-");
+    const futuro = f > hoyISO();
+    return `<div class="day ${f === dia ? "on" : ""}" data-f="${f}">
+      <div class="small muted">Día ${i + 1} · ${dd}/${mm}</div>
+      <div class="p" style="color:${r.late ? "var(--bad)" : "inherit"}">${futuro || r.pct === null ? "—" : r.pct + "%"}</div>
+      <div class="bar"><i style="width:${r.pct || 0}%"></i></div>
+      <div class="small muted" style="margin-top:4px">${r.dadas}/${r.total} dadas${r.late ? ` · <b style="color:var(--bad)">${r.late} faltan</b>` : ""}</div>
+    </div>`;
+  }).join("");
+  document.querySelectorAll(".day").forEach(d => d.onclick = () => { dia = d.dataset.f; render(); });
+
+  // KPIs
+  const r = resumenDia(dia);
+  let proxima = "—", proxSub = "";
+  if (dia === hoyISO()) {
+    const ahora = aMin(horaAhora());
+    const p = HORARIOS.find(x => aMin(x.h) > ahora);
+    if (p) { proxima = p.label.split(" · ")[0]; proxSub = medsEnHorario(p.h).map(m => m.nombre.split(" ")[0]).join(", "); }
+    else proxSub = "No quedan tomas hoy";
+  } else proxSub = dia > hoyISO() ? "Día futuro" : "Día pasado";
+  $("#kpis").innerHTML = `
+    <div class="kpi"><div class="l">Cumplimiento</div><div class="v">${r.pct === null ? "—" : r.pct + "%"}</div><div class="s">de las dosis que ya tocaban</div></div>
+    <div class="kpi"><div class="l">Dosis dadas</div><div class="v">${r.dadas}<span class="muted" style="font-size:1rem"> / ${r.total}</span></div><div class="s">programadas en el día</div></div>
+    <div class="kpi ${r.late ? "alert" : ""}"><div class="l">Atrasadas sin registrar</div><div class="v">${r.late}</div><div class="s">más de ${TOLERANCIA_MIN} min de retraso</div></div>
+    <div class="kpi ${r.nodadas ? "alert" : ""}"><div class="l">No dadas</div><div class="v">${r.nodadas}</div><div class="s">marcadas como no administradas</div></div>
+    <div class="kpi"><div class="l">Próxima toma</div><div class="v" style="font-size:1.4rem">${proxima}</div><div class="s">${esc(proxSub)}</div></div>`;
+
+  // grilla
+  $("#tituloDia").textContent = "Detalle del " + fechaBonita(dia);
+  let html = `<tr><th class="l">Medicamento</th>${HORARIOS.map(x => `<th>${x.label.replace(" · ", "<br>")}</th>`).join("")}</tr>`;
+  MEDICAMENTOS.forEach(m => {
+    html += `<tr><td class="l"><b>${esc(m.nombre)}</b><br><span class="muted small">${esc(m.dosis)}${m.prn ? " · si dolor" : ""}</span></td>`;
+    HORARIOS.forEach(x => {
+      const s = celda(dia, x.h, m);
+      const tip = s.r ? `${s.r.estado} ${s.r.horaReal || ""} — ${s.r.cuidador || ""}${s.r.obs ? ": " + s.r.obs : ""}` : "";
+      html += `<td class="c-${s.c}" title="${esc(tip)}">${esc(s.t)}${s.r && s.r.cuidador ? `<br><span style="font-weight:400;font-size:.72rem">${esc(s.r.cuidador)}</span>` : ""}</td>`;
+    });
+    html += "</tr>";
+  });
+  $("#grid").innerHTML = html;
+
+  // bitácora del día
+  const bits = (db.bitacora || []).filter(b => b.fecha === dia).sort((a, b) => String(a.hora).localeCompare(b.hora));
+  $("#bit").innerHTML = bits.length ? `<table class="list"><tr><th>Hora</th><th>P.A.</th><th>Gluc.</th><th>Dolor</th><th>Notas</th></tr>${bits.map(b =>
+    `<tr><td>${esc(b.hora)}</td><td>${esc(b.presion) || "—"}</td><td>${esc(b.glucosa) || "—"}</td><td>${esc(b.dolor) || "—"}</td><td>${b.apetito ? "Apetito " + esc(b.apetito).toLowerCase() + ". " : ""}${esc(b.obs)}<br><span class="muted small">${esc(b.cuidador)}</span></td></tr>`).join("")}</table>`
+    : `<p class="muted">Sin registros de bitácora este día.</p>`;
+
+  // glucosa
+  const g = (db.bitacora || []).filter(b => b.glucosa !== "" && !isNaN(+b.glucosa))
+    .map(b => ({ k: b.fecha + " " + b.hora, f: b.fecha, h: b.hora, v: +b.glucosa })).sort((a, b) => a.k.localeCompare(b.k));
+  $("#glu").innerHTML = g.length ? grafico(g) : `<p class="muted">Aún no hay mediciones de glucosa.</p>`;
+
+  // stock
+  const dadasPorMed = {};
+  (db.dosis || []).length && Object.values(estados).forEach(e => { if (e.estado === "Dada") dadasPorMed[e.medId] = (dadasPorMed[e.medId] || 0) + 1; });
+  $("#stock").innerHTML = `<tr><th>Medicamento</th><th>Recetadas</th><th>Dadas</th><th>Quedan</th></tr>` + MEDICAMENTOS.map(m => {
+    const d = dadasPorMed[m.id] || 0;
+    if (m.receta == null) return `<tr><td>${esc(m.nombre)}</td><td>1 frasco</td><td>${d}</td><td class="muted">—</td></tr>`;
+    const q = m.receta - d, bajo = q <= m.horas.length;
+    return `<tr><td>${esc(m.nombre)}</td><td>${m.receta}</td><td>${d}</td><td style="font-weight:700;color:${bajo ? "var(--bad)" : "inherit"}">${q}${bajo ? " ⚠" : ""}</td></tr>`;
+  }).join("");
+
+  // últimos registros
+  const ult = [...(db.dosis || [])].sort((a, b) => String(b.timestamp).localeCompare(a.timestamp)).slice(0, 10);
+  $("#ult").innerHTML = ult.length ? `<tr><th>Fecha / horario</th><th>Medicamento</th><th>Estado</th><th>Por</th></tr>` + ult.map(u =>
+    `<tr><td>${esc(u.fecha.slice(5).split("-").reverse().join("/"))} ${esc(u.horario)}</td><td>${esc(u.medicamento)}</td><td>${esc(u.estado)} ${esc(u.horaReal)}${u.obs ? `<br><span class="muted small">${esc(u.obs)}</span>` : ""}</td><td>${esc(u.cuidador)}</td></tr>`).join("")
+    : `<tr><td class="muted">Aún no hay registros.</td></tr>`;
+}
+
+function grafico(p) {
+  const W = 480, H = 200, L = 36, R = 10, T = 12, B = 34;
+  const vals = p.map(x => x.v), min = Math.min(70, ...vals) - 10, max = Math.max(200, ...vals) + 10;
+  const X = i => L + (p.length === 1 ? (W - L - R) / 2 : i * (W - L - R) / (p.length - 1));
+  const Y = v => T + (max - v) / (max - min) * (H - T - B);
+  const ticks = [80, 120, 160, 200].filter(t => t > min && t < max);
+  const band = `<rect x="${L}" y="${Y(180)}" width="${W - L - R}" height="${Y(70) - Y(180)}" fill="#e5f5ec" />`;
+  const grid = ticks.map(t => `<line x1="${L}" x2="${W - R}" y1="${Y(t)}" y2="${Y(t)}" stroke="#e1e6eb"/><text x="${L - 6}" y="${Y(t) + 4}" text-anchor="end" font-size="10" fill="#667385">${t}</text>`).join("");
+  const line = `<polyline fill="none" stroke="#0f6e6e" stroke-width="2" points="${p.map((x, i) => X(i) + "," + Y(x.v)).join(" ")}"/>`;
+  const step = Math.ceil(p.length / 7);
+  const pts = p.map((x, i) => `<circle cx="${X(i)}" cy="${Y(x.v)}" r="4" fill="${x.v > 180 || x.v < 70 ? "#c23b3b" : "#0f6e6e"}"><title>${x.f} ${x.h}: ${x.v} mg/dL</title></circle>` +
+    (i % step === 0 ? `<text x="${X(i)}" y="${H - 18}" text-anchor="middle" font-size="10" fill="#667385">${x.f.slice(8)}/${x.f.slice(5, 7)}</text><text x="${X(i)}" y="${H - 6}" text-anchor="middle" font-size="9" fill="#8a94a3">${x.h}</text>` : "")).join("");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Glucosa">${band}${grid}${line}${pts}</svg>
+    <div class="legend" style="margin-top:4px"><span><i style="background:#e5f5ec"></i>Rango 70–180 mg/dL (referencial)</span><span><i style="background:#c23b3b;border-radius:50%"></i>Fuera de rango</span></div>`;
+}
+
+async function cargar() {
+  try {
+    db = await apiLeer();
+    estados = mapaEstados(db.dosis || []);
+    $("#upd").textContent = "Actualizado " + horaAhora() + " · se refresca cada minuto";
+    if (API_URL) $("#banner").innerHTML = "";
+  } catch (e) {
+    $("#banner").innerHTML = `<div class="banner err">No se pudo leer la hoja: ${esc(e.message)}</div>`;
+  }
+  render();
+}
+cargar();
+setInterval(cargar, 60000);
+</script>
+</body>
+</html>
