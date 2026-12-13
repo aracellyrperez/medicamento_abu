@@ -3,7 +3,7 @@
 //  1) Pega aquí la URL de tu Web App de Google Apps Script (termina en /exec)
 //     Si la dejas vacía, la página funciona en "modo demo" (guarda solo en este navegador).
 // =====================================================================
-const API_URL = "";
+const API_URL = "https://script.google.com/macros/s/AKfycbxMoDxemgfQjzt97DtRw8AujI8rfSS2Z58dImv9H4R_Cyvjnz3gsvOUm1vr5_OtJew/exec";
 
 // Datos del paciente (se muestran en la cabecera)
 const PACIENTE = {
